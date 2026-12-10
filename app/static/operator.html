@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Панель оператора</title><link rel="stylesheet" href="/static/style.css"></head>
+<body>
+<form class="login" id="login">
+  <span class="logo"><i class="icon i-logo"></i>NetLine</span>
+  <h1>Панель оператора</h1>
+  <input type="password" id="password" placeholder="Пароль" autofocus>
+  <button>Войти</button>
+  <span id="error"></span>
+</form>
+<div class="panel" id="panel" hidden>
+  <aside class="side"><span class="logo"><i class="icon i-logo"></i>NetLine</span><div class="list" id="list"></div></aside>
+  <div class="dialog">
+    <div class="log" id="log"><div class="empty">Выберите диалог слева</div></div>
+    <form class="row" id="reply" hidden>
+      <input id="text" placeholder="Ответ клиенту" maxlength="1000" autocomplete="off">
+      <button>Отправить</button>
+      <button type="button" class="secondary" id="close">Вернуть боту</button>
+    </form>
+  </div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const STATUS = { waiting: "ждёт", operator: "у оператора", bot: "бот" };
+let password = sessionStorage.getItem("password") || "";
+let current = null, shown = "", waiting = null, timer = null;
+
+async function api(path, body) {
+  const headers = { "X-Operator-Password": encodeURIComponent(password) };
+  const options = { headers };
+  if (body !== undefined) {
+    options.method = "POST";
+    headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(body);
+  }
+  const res = await fetch("/api/operator/conversations" + path, options);
+  if (!res.ok) throw Object.assign(new Error(res.statusText), { status: res.status });
+  return res.status === 204 ? null : res.json();
+}
+
+function element(tag, className, text) {
+  const e = document.createElement(tag);
+  e.className = className;
+  e.textContent = text;
+  return e;
+}
+
+function beep() {
+  const audio = new AudioContext();
+  const osc = audio.createOscillator();
+  osc.connect(audio.destination);
+  osc.start();
+  osc.stop(audio.currentTime + 0.2);
+}
+
+async function refresh() {
+  const list = await api("");
+  const ids = list.filter((c) => c.status === "waiting").map((c) => c.id);
+  if (waiting && ids.some((i) => !waiting.has(i))) beep();
+  waiting = new Set(ids);
+  document.title = (ids.length ? `(${ids.length}) ` : "") + "Панель оператора";
+  $("list").replaceChildren(...list.map((c) => {
+    const item = element("div", `item ${c.status}` + (c.id === current ? " active" : ""), "");
+    const title = element("b", "", `Диалог №${c.number}`);
+    title.append(element("span", "badge", STATUS[c.status]));
+    item.append(title, element("small", "", c.last_message));
+    item.onclick = () => { current = c.id; shown = ""; $("reply").hidden = false; refresh(); };
+    return item;
+  }));
+  if (!current) return;
+  const opened = current;
+  const data = await api("/" + opened);
+  const key = `${opened}:${data.messages.at(-1)?.id}`;
+  if (opened !== current || key === shown) return;
+  shown = key;
+  $("log").replaceChildren(...data.messages.map((m) =>
+    element("div", `msg ${m.sender}` + (["operator", "bot"].includes(m.sender) ? " mine" : ""), m.text)));
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+async function enter() {
+  try {
+    await refresh();
+  } catch (e) {
+    $("error").textContent = e.status === 401 ? "Неверный пароль" : "Сервер недоступен";
+    return;
+  }
+  sessionStorage.setItem("password", password);
+  $("login").hidden = true;
+  $("panel").hidden = false;
+  timer ??= setInterval(() => refresh().catch(() => {}), 2000);
+}
+
+$("login").onsubmit = (e) => { e.preventDefault(); password = $("password").value; enter(); };
+$("reply").onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return;
+  await api(`/${current}/messages`, { text });
+  $("text").value = "";
+  refresh();
+};
+$("close").onclick = async () => { await api(`/${current}/close`, {}); refresh(); };
+if (password) enter();
+</script>
+</body>
+</html>
